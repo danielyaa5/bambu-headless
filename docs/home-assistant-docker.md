@@ -379,11 +379,11 @@ Create `/config/.ssh/known_hosts` in Home Assistant using the verified
 key. For an SSH server on the default port, an entry has this form:
 
 ```text
-192.168.2.2 ssh-ed25519 REPLACE_WITH_VERIFIED_HOST_PUBLIC_KEY
+DOCKER_HOST_IP ssh-ed25519 REPLACE_WITH_VERIFIED_HOST_PUBLIC_KEY
 ```
 
-Replace the IP address and placeholder with your own verified values.
-The placeholder is not a usable key.
+Replace `DOCKER_HOST_IP` with your Docker host's LAN address and the key
+placeholder with its verified key. The placeholder is not a usable key.
 
 Then set:
 
@@ -418,7 +418,7 @@ bambu_pause: >-
   -o BatchMode=yes
   -o IdentitiesOnly=yes
   -o ConnectTimeout=10
-  ha-bambu@192.168.2.2
+  ha-bambu@DOCKER_HOST_IP
   'bambu-ha-control pause'
 
 bambu_resume: >-
@@ -428,7 +428,7 @@ bambu_resume: >-
   -o BatchMode=yes
   -o IdentitiesOnly=yes
   -o ConnectTimeout=10
-  ha-bambu@192.168.2.2
+  ha-bambu@DOCKER_HOST_IP
   'bambu-ha-control resume'
 
 bambu_cancel: >-
@@ -438,11 +438,12 @@ bambu_cancel: >-
   -o BatchMode=yes
   -o IdentitiesOnly=yes
   -o ConnectTimeout=10
-  ha-bambu@192.168.2.2
+  ha-bambu@DOCKER_HOST_IP
   'bambu-ha-control cancel'
 ```
 
-Replace the host address and account if necessary.
+Replace `DOCKER_HOST_IP` with the same address as in `known_hosts`, and
+the account if necessary.
 
 Each value in `shell_command.yaml` is a command string. Do not wrap it in
 a `command:` dictionary.
@@ -612,7 +613,7 @@ ssh -i /config/.ssh/id_ed25519 \
     -o StrictHostKeyChecking=yes \
     -o BatchMode=yes \
     -o IdentitiesOnly=yes \
-    ha-bambu@192.168.2.2 \
+    ha-bambu@DOCKER_HOST_IP \
     'id'
 ```
 
