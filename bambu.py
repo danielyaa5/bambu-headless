@@ -11,11 +11,13 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
+import zipfile
 
 import bambu_files as files
 import send_h2d_print as core
 
-VERSION = '0.2.0'
+VERSION = '0.3.0'
 ACTIVE = {'PREPARE', 'RUNNING', 'PAUSE'}
 CONTROL_STATES = {'pause': {'RUNNING'}, 'resume': {'PAUSE'}, 'cancel': ACTIVE}
 
@@ -54,7 +56,8 @@ def snapshot(status: dict) -> dict:
              'nozzle_temper': 'reported_nozzle_c', 'nozzle_target_temper': 'reported_nozzle_target_c',
              'trays': 'ams_trays', 'nozzles': 'nozzles', 'nozzle_diameter': 'nozzle_diameter', 'nozzle_type': 'nozzle_type',
              'buildplate_marker_detector': 'buildplate_marker_detector',
-             'hms': 'hms', 'mc_print_sub_stage': 'sub_stage', 'fail_reason': 'fail_reason'}
+             'hms': 'hms', 'mc_print_sub_stage': 'sub_stage', 'fail_reason': 'fail_reason',
+             's_obj': 'skipped_objects'}
     result = {out: status[key] for key, out in names.items() if key in status}
     plate = core.describe_plate(status.get('plate'))
     if plate:
@@ -232,6 +235,127 @@ def control(args, connection: dict) -> int:
     return 0
 
 
+SKIP_STATES = {'RUNNING', 'PAUSE'}
+MAX_SKIP_OBJECTS = 64
+
+
+def file_objects(path: Path, plate: int = 1) -> dict[int, str]:
+    """Object identify_id -> name for one plate of a sliced .gcode.3mf (the ids the printer skips by)."""
+    if not path.name.endswith('.gcode.3mf'):
+        raise core.SendError('--file must be the sliced .gcode.3mf that is printing.')
+    try:
+        with zipfile.ZipFile(path) as z:
+            root = ET.fromstring(z.read('Metadata/slice_info.config'))
+    except (OSError, KeyError, zipfile.BadZipFile, ET.ParseError):
+        raise core.SendError('Could not read the object list from --file.') from None
+    for p in root.findall('plate'):
+        meta = {m.get('key'): m.get('value') for m in p.findall('metadata')}
+        if meta.get('index') == str(plate):
+            objects = {}
+            for o in p.findall('object'):
+                try:
+                    objects[int(o.get('identify_id', ''))] = o.get('name', '')
+                except ValueError:
+                    continue
+            if objects:
+                return objects
+    raise core.SendError(f'Plate {plate} has no labelled objects in --file.')
+
+
+def _name_forms(name: str) -> set[str]:
+    base = name[:-4] if name.lower().endswith('.stl') else name
+    forms = {name, base}
+    head, sep, tail = base.partition('_')
+    if sep and head.isdigit():  # Studio CLI prefixes arranged parts with "00_", "01_", ...
+        forms |= {tail, tail + name[len(base):]}
+    return forms
+
+
+def resolve_skip_targets(object_ids: list[int], names: list[str], file: Path | None, job: str, plate: int = 1) -> list[int]:
+    """Validate requested objects offline, before any credentials are loaded or the printer is contacted."""
+    ids = set(object_ids or [])
+    if names and file is None:
+        raise core.SendError('--object needs --file (the sliced .gcode.3mf) to look up object ids.')
+    if file is not None:
+        if file.name[:-len('.gcode.3mf')] != job:
+            raise core.SendError('--file does not match --job; skip refused.')
+        objects = file_objects(file, plate)
+        for wanted in names or []:
+            hits = [i for i, n in objects.items() if wanted in _name_forms(n)]
+            if len(hits) != 1:
+                raise core.SendError(f'--object {json.dumps(wanted)} matched {len(hits)} objects; use --object-id.')
+            ids.add(hits[0])
+        unknown = ids - objects.keys()
+        if unknown:
+            raise core.SendError(f'Object ids {sorted(unknown)} are not in --file.')
+        if ids == set(objects):
+            raise core.SendError('Skipping every object would end the job; use cancel instead.')
+    if not ids:
+        raise core.SendError('Name at least one object with --object-id or --object.')
+    if any(i <= 0 for i in ids) or len(ids) > MAX_SKIP_OBJECTS:
+        raise core.SendError(f'Object ids must be positive, at most {MAX_SKIP_OBJECTS} per command.')
+    return sorted(ids)
+
+
+def skipped_ids(status: dict) -> set[int]:
+    values = status.get('s_obj')
+    return {v for v in values if isinstance(v, int)} if isinstance(values, list) else set()
+
+
+def skip_preflight(status: dict, job: str, ids: list[int]) -> list[int]:
+    """Return the ids still to skip; refuse unless the named job is running or paused."""
+    if not job or status.get('subtask_name') != job:
+        raise core.SendError('Current job does not match --job; skip refused.')
+    if status.get('gcode_state') not in SKIP_STATES:
+        raise core.SendError('Skip is only valid while the job is running or paused.')
+    return [i for i in ids if i not in skipped_ids(status)]
+
+
+def confirmed_skip(events: list[dict], ids: list[int], sequence: str, job: str) -> bool:
+    """Success means the printer's own skipped-object list holds every id after dispatch, with no rejection."""
+    dispatched, rejected, done = False, False, False
+    current_job = job
+    for event in events:
+        if event.get('event') == 'dispatching':
+            dispatched = True
+        if not dispatched:
+            continue
+        if event.get('command') == 'skip_objects' and str(event.get('sequence_id')) == sequence:
+            rejected |= event.get('err_code', 0) not in (0, '0') or str(event.get('result', '')).upper() == 'FAIL'
+        if event.get('command') == 'push_status':
+            current_job = event.get('subtask_name', current_job)
+            if current_job == job and isinstance(event.get('s_obj'), list):
+                done = set(ids) <= skipped_ids(event)
+    return dispatched and done and not rejected
+
+
+def skip_objects(args, connection: dict, ids: list[int]) -> int:
+    with core.printer_lock(connection) as (cache, key):
+        status = live_status(connection)
+        todo = skip_preflight(status, args.job, ids)
+        result = {'command': 'skip', 'job': args.job, 'objects': ids, 'attempted': False, 'confirmed': False}
+        if not todo:
+            result['confirmed'] = True
+            output(args, result, f"Skip: objects {ids} were already skipped in {quoted(args.job)}; nothing sent.")
+            return 0
+        sequence = str(20000 + time.time_ns() % 9998)
+        payload = {'print': {'command': 'skip_objects', 'obj_list': todo, 'sequence_id': sequence}}
+        receipt = cache / f'{key}-skip-{time.time_ns()}.json'
+        result['attempted'] = True
+        core.write_private(receipt, result)
+        events, rc = core.bridge_run(connection, 'control', {
+            'control': 'skip_objects', 'job_name': args.job, 'sequence_id': sequence,
+            'payload': json.dumps(payload, separators=(',', ':'))})
+        result['confirmed'] = rc == 0 and confirmed_skip(events, todo, sequence, args.job)
+        result['status'] = snapshot(core.merged_status(events)) if any(e.get('gcode_state') for e in events) else {}
+        core.write_private(receipt, result)
+        output(args, result, f"Skip {todo}: {'confirmed' if result['confirmed'] else 'UNCONFIRMED'} for {quoted(args.job)} "
+                             f"(state {result['status'].get('state', '?')}; skipping does not resume a paused job).")
+        if not result['confirmed']:
+            raise core.SendError('Skip outcome is uncertain or rejected. Check status (skipped_objects) before issuing another command; no automatic retry was made.')
+    return 0
+
+
 def legacy_print(args) -> int:
     # Keep the established print path and duplicate-submission receipts intact.
     with tempfile.TemporaryDirectory(prefix='bambu-result-') as directory:
@@ -343,6 +467,14 @@ def build_parser():
         p.add_argument('--yes', action='store_true', help='Explicitly send the control command')
         if name == 'resume':
             p.add_argument('--force', action='store_true', help='Resume despite printer error state')
+    skip = sub.add_parser('skip', help='Skip objects in the named current job (requires --yes)')
+    options(skip)
+    skip.add_argument('--job', required=True, help='Exact job name shown by status')
+    skip.add_argument('--object-id', type=int, action='append', default=[], help='Object identify_id from the sliced file (repeatable)')
+    skip.add_argument('--object', action='append', default=[], help='Object name from the sliced file; needs --file (repeatable)')
+    skip.add_argument('--file', type=Path, help="The job's local .gcode.3mf: resolves --object names and validates ids")
+    skip.add_argument('--plate', type=int, default=1)
+    skip.add_argument('--yes', action='store_true', help='Explicitly send the skip command')
     bed = sub.add_parser('bed-temp', help='Set target bed temperature in Celsius (0..120)')
     options(bed)
     bed.add_argument('temperature', type=int, help='Target bed temperature in Celsius (0..120)')
@@ -377,6 +509,11 @@ def main(argv=None) -> int:
         return legacy_print(args)
     if args.command in CONTROL_STATES and not args.yes:
         raise core.SendError('Job controls require --yes and the exact --job name from status.')
+    skip_ids = None
+    if args.command == 'skip':
+        if not args.yes:
+            raise core.SendError('Skip requires --yes and the exact --job name from status.')
+        skip_ids = resolve_skip_targets(args.object_id, args.object, args.file.expanduser() if args.file else None, args.job, args.plate)
     if args.command == 'files' and args.file_command == 'delete' and not args.yes:
         raise core.SendError('Delete requires --yes and one exact remote .gcode.3mf path.')
     connection = core.load_connection(args.host, args.serial)
@@ -386,6 +523,8 @@ def main(argv=None) -> int:
         return set_bed_temp(args, connection)
     if args.command in CONTROL_STATES:
         return control(args, connection)
+    if args.command == 'skip':
+        return skip_objects(args, connection, skip_ids)
     with core.printer_lock(connection):
         if args.command == 'status':
             result = snapshot(live_status(connection))

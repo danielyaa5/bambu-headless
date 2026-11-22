@@ -75,6 +75,8 @@ python3 bambu.py print statue.gcode.3mf --ams-map B3,B1,B2,A4,A2,A1,B4,A3
 python3 bambu.py pause --job part.gcode --yes
 python3 bambu.py resume --job part.gcode --yes
 python3 bambu.py cancel --job part.gcode --yes
+python3 bambu.py skip --job part --file part.gcode.3mf --object bracket --yes
+python3 bambu.py skip --job part --object-id 105 --yes
 python3 bambu.py bed-temp 55
 ```
 
@@ -87,6 +89,10 @@ Pause requires `RUNNING`; resume requires `PAUSE` and a reported zero print-erro
 Each control is sent once. Confirmation requires both a matching command/sequence acknowledgment and post-dispatch telemetry: `PAUSE`, `RUNNING`, or `IDLE`/`FAILED` respectively. A naturally completed `FINISH` is not reported as a successful cancel. Missing evidence returns an uncertain result; inspect status before deciding whether to try again. The CLI never retries a control automatically.
 
 Pause/resume/cancel pass the compiled fake-plugin tests on both platforms and have been verified on a physical P1S through Linux Docker, including resumed layer progress and independent confirmation after cancellation. See [validation scope](validation.md) for versions and remaining limits.
+
+`skip` drops one or more objects from the current job, for example a part that came loose, while the others keep printing. Objects are named by the `identify_id` the slicer writes to the file's `Metadata/slice_info.config` (the same ids as the G-code object labels). `--file` takes the job's local `.gcode.3mf`: it turns `--object` names into ids (exact name, or without the slicer's `00_` prefix and `.stl`), rejects ids that are not on the plate, refuses to skip every object (use `cancel`), and requires the file name to match `--job`. With `--object-id` alone the ids are not checked against the job, so prefer `--file`. All of this happens before credentials are loaded.
+
+Skip requires the exact job name, `--yes`, and a job that is `RUNNING` or `PAUSE`; the native helper rechecks both after certificate initialization. Objects the printer already lists as skipped are not sent again. The command is sent once; success requires post-dispatch telemetry for the same job whose `s_obj` list contains every requested id (the helper re-requests full status every 3 seconds while it waits), and a matching `FAIL` reply counts as rejection. Skipping does not resume a paused job: run `resume` afterwards. `status` shows the printer's list as `skipped_objects`. The skip message is `{"print":{"command":"skip_objects","obj_list":[ids],"sequence_id":"..."}}`; the helper refuses any other field, an empty list, more than 64 ids, or non-positive ids.
 
 The wire command shapes follow [Bambu Studio v02.08.02.61's task-control implementation](https://github.com/bambulab/BambuStudio/blob/v02.08.02.61/src/slic3r/GUI/DeviceManager.cpp#L1418-L1460): `pause`, `resume`, and `stop`, with an empty `param` and a sequence ID.
 

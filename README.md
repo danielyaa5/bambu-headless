@@ -4,7 +4,7 @@ Manage files, follow jobs and start a sliced print on a Bambu Lab H2D or P1S fro
 
 Read the build write-up: **[Bypassing Bambu's MQTT signature check by masquerading as Bambu Studio](https://danielyakobian.com/blog/bambu-headless-cli.html)**.
 
-Experimental Linux x86-64 support is available through [Docker Compose](docs/linux-docker.md). Both platforms use the same C++ bridge. Slice submission supports a 0.4 mm nozzle and AMS feeding: one filament (slice filament ID 1) with `--tray`, or a multi-filament plate with `--ams-map`, one AMS slot per filament. On H2D, AMS 0 feeds the right nozzle and AMS 1 the left.
+Experimental Linux x86-64 support is available through [Docker Compose](docs/linux-docker.md). Both platforms use the same C++ bridge. Slice submission supports a 0.4 mm nozzle and AMS feeding: one filament (slice filament ID 1) with `--tray`, or a multi-filament plate with `--ams-map`, one AMS slot per filament. On H2D, the AMS-to-nozzle assignment is read live from the printer's AMS telemetry; on the tested printer, AMS 0 (A1-A4) fed the left nozzle and AMS 1 (B1-B4) the right.
 
 This is an experimental open-source wrapper around **Bambu's installed proprietary networking plugin**. It is not an official Bambu CLI or an independent replacement for that plugin. A small process-local shim changes the executable-path lookup used by the plugin's signed-host check. See [how it works](docs/how-it-works.md) before using it.
 
@@ -19,7 +19,7 @@ This is an experimental open-source wrapper around **Bambu's installed proprieta
 | Account | Existing signed-in Studio configuration, North America or Europe region |
 | Result | Matching job reached `PREPARE`; independent logger observed `RUNNING`, later `FINISH` at 100% |
 
-The helper rejects plugins outside the `02.08.02` version series. The macOS configuration above and the [Linux/P1S configuration](docs/linux-docker.md#validation) have been exercised on hardware. Linux/P1S validation includes print submission, layer progress, pause, resume, cancel, and bed-target control. Community testing has also verified P1S firmware `01.10.00.00` with the Europe region on Linux Docker (UGREEN NAS / UGOS). Multi-filament submission with `--ams-map` was exercised once on H2D (8 filaments on both nozzles from two AMS units, November 8, 2026): the live check passed and the job was confirmed in `PREPARE`. It has not been followed to completion. Other configurations, Intel Macs, regions, external spools and other nozzle sizes are untested or unsupported. The print command verifies startup; `watch --until-done` follows firmware-reported completion. Neither inspects part quality. The P1S test was deliberately canceled after verifying resume; natural completion was not tested.
+The helper rejects plugins outside the `02.08.02` and `02.09.01` version series. The macOS configuration above and the [Linux/P1S configuration](docs/linux-docker.md#validation) have been exercised on hardware. Linux/P1S validation includes print submission, layer progress, pause, resume, cancel, and bed-target control. Community testing has also verified P1S firmware `01.10.00.00` with the Europe region on Linux Docker (UGREEN NAS / UGOS). Multi-filament submission with `--ams-map` was exercised once on H2D (8 filaments on both nozzles from two AMS units, November 8, 2026): the live check passed and the job was confirmed in `PREPARE`. It has not been followed to completion. Object skipping (`skip`) was exercised once on H2D (November 22, 2026, Studio `02.09.01.70`, plugin `02.09.01.55`): one object of a paused job was skipped, the printer listed it as skipped, and a confirmed resume continued the job. Other configurations, Intel Macs, regions, external spools and other nozzle sizes are untested or unsupported. The print command verifies startup; `watch --until-done` follows firmware-reported completion. Neither inspects part quality. The P1S test was deliberately canceled after verifying resume; natural completion was not tested.
 
 ## Requirements
 
@@ -65,6 +65,7 @@ python3 bambu.py files list
 | `print FILE` | Upload, register in Bambu Handy cloud history (or `--no-cloud-record`), and start |
 | `files list/download/rename/delete` | Printer storage management; deletion requires `--yes` |
 | `pause/resume/cancel` | One control command, requiring `--yes` and the exact `--job` name |
+| `skip` | Skip objects in the running or paused `--job` by object ID or name (`--file`); requires `--yes`, confirmed from the printer's skipped-object list |
 | `bed-temp TEMP` | Set target bed temperature (`0..120` C) via `M140 S<TEMP>` and confirm target telemetry |
 
 See the [command guide](docs/commands.md) for examples, automation output and exit codes. Destructive file operations are limited to `.gcode.3mf`; uploads and renames refuse to replace different existing files. Storage mutations require an idle printer.

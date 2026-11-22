@@ -79,6 +79,36 @@ class NativeBridgeTests(unittest.TestCase):
         rc,events=self.run_bridge('pause','gcode_line')
         self.assertEqual(rc,3)
         self.assertEqual(events,[])
+    def run_skip(self,scenario,obj_list=(105,),print_extra=None):
+        body={'command':'skip_objects','sequence_id':'42','obj_list':list(obj_list)}|(print_extra or {})
+        cfg={'action':'control','control':'skip_objects','job_name':'fixture.gcode','sequence_id':'42',
+             'scratch':scenario,'plugin':str(self.plugin),'serial':'TEST_PRINTER',
+             'payload':json.dumps({'print':body})}
+        result=subprocess.run([str(self.binary)],input=json.dumps(cfg),capture_output=True,text=True,timeout=8)
+        return result.returncode,[json.loads(line) for line in result.stdout.splitlines()]
+    def test_skip_confirms_only_from_printer_skipped_list(self):
+        for scenario in ('skip','skip-lazy'):
+            with self.subTest(scenario=scenario):
+                rc,events=self.run_skip(scenario)
+                self.assertEqual(rc,0)
+                self.assertTrue(events[-1]['confirmed'])
+                self.assertTrue(any(e.get('s_obj')==[105] for e in events))
+        rc,events=self.run_skip('rejected')
+        self.assertEqual(rc,7)
+        self.assertFalse(events[-1]['confirmed'])
+    def test_skip_rechecks_job_and_state_before_dispatch(self):
+        for scenario in ('changed-job','changed-state'):
+            with self.subTest(scenario=scenario):
+                rc,events=self.run_skip(scenario)
+                self.assertEqual(rc,5)
+                self.assertFalse(any(e.get('event')=='dispatching' for e in events))
+    def test_malformed_skip_payloads_rejected_before_plugin_load(self):
+        for obj_list,extra in [((),None),((0,),None),((-3,),None),(('105',),None),(tuple(range(1,66)),None),
+                               ((105,),{'param':''}),((105,),{'gcode':'G28'})]:
+            with self.subTest(obj_list=obj_list[:3],extra=extra):
+                rc,events=self.run_skip('skip',obj_list,extra)
+                self.assertEqual(rc,3)
+                self.assertEqual(events,[])
     def test_model_detection_matches_the_configured_printer_before_dispatch(self):
         for scenario in ('start','wrong-serial','detection-failed'):
             with self.subTest(scenario=scenario):

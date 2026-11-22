@@ -14,6 +14,7 @@ using json = nlohmann::json;
 #include <chrono>
 #include <thread>
 #include <mutex>
+#include <vector>
 #include "vendor/bambu_networking.hpp"
 
 static int result_fd=-1;
@@ -58,7 +59,22 @@ int main(){
     const std::string expected_model=str(cfg,"expected_model");
     if((action=="start"||!expected_model.empty())&&expected_model!="C12"&&expected_model!="O1D")_exit(3);
     const std::string control=str(cfg,"control");
-    if(action=="control"&&control!="pause"&&control!="resume"&&control!="stop")_exit(3);
+    if(action=="control"&&control!="pause"&&control!="resume"&&control!="stop"&&control!="skip_objects")_exit(3);
+    // skip_objects: accept only {"print":{"command","sequence_id","obj_list":[1..64 positive ids]}}, checked before the plugin loads.
+    std::vector<long long> skip_ids;
+    if(action=="control"&&control=="skip_objects"){
+        json sp=parse(str(cfg,"payload"));
+        if(sp.size()!=1||!sp.contains("print")||!sp["print"].is_object())_exit(3);
+        const json &sk=sp["print"];
+        for(auto it=sk.begin();it!=sk.end();++it)
+            if(it.key()!="command"&&it.key()!="sequence_id"&&it.key()!="obj_list")_exit(3);
+        auto ol=sk.find("obj_list");
+        if(ol==sk.end()||!ol->is_array()||ol->empty()||ol->size()>64)_exit(3);
+        for(auto &v:*ol){
+            if(!v.is_number_integer()||v.get<long long>()<=0)_exit(3);
+            skip_ids.push_back(v.get<long long>());
+        }
+    }
     const long long target_bed=cfg["target_c"].is_number_integer()?number(cfg["target_c"]):-1;
     if(action=="bed_temp"&&(target_bed<0||target_bed>120))_exit(3);
     void *lib=dlopen(str(cfg,"plugin").c_str(),RTLD_NOW|RTLD_LOCAL);
@@ -119,7 +135,7 @@ int main(){
         }
         if(!p.is_object())return;
         json safe=pick(p,{"command","sequence_id","gcode_state","subtask_name","stg_cur","mc_percent","layer_num","total_layer_num","mc_remaining_time","print_error","result","reason","err_code","bed_temper","bed_target_temper","nozzle_temper","nozzle_target_temper"});
-        for(auto key:{"nozzle_diameter","nozzle_type","hms","mc_print_sub_stage","fail_reason","gcode_file","mapping","vir_slot","print_gcode_action","print_real_action","mc_action","mc_stage","mc_print_stage","mc_print_error_code","stg","ams_status","ams_rfid_status","info"})if(p.contains(key))safe[key]=p[key];
+        for(auto key:{"nozzle_diameter","nozzle_type","hms","mc_print_sub_stage","fail_reason","gcode_file","mapping","vir_slot","print_gcode_action","print_real_action","mc_action","mc_stage","mc_print_stage","mc_print_error_code","stg","ams_status","ams_rfid_status","info","s_obj"})if(p.contains(key))safe[key]=p[key];
         safe["event"]="telemetry";
         json trays=json::array(),ams_units=json::array();
         if(!p["ams"].is_null() && p["ams"]["ams"].is_array()){
@@ -172,7 +188,17 @@ int main(){
             if(!p["subtask_name"].is_null())current_job=str(p,"subtask_name");
             if(!p["print_error"].is_null()){current_error=number(p["print_error"]);error_known=true;}
             if(submitted && matches_expected(current_job) && (current_state=="PREPARE"||current_state=="RUNNING"))got_start=true;
-            if(action=="control"&&submitted&&!p["gcode_state"].is_null()){
+            if(action=="control"&&control=="skip_objects"&&submitted&&p.contains("s_obj")&&p["s_obj"].is_array()){
+                // Confirmed only when the printer's own skipped-object list holds every requested id for this job.
+                bool all=current_job==expected;
+                for(auto id:skip_ids){
+                    bool found=false;
+                    for(auto &v:p["s_obj"])if(v.is_number_integer()&&v.get<long long>()==id){found=true;break;}
+                    if(!found){all=false;break;}
+                }
+                if(all)control_state=true;
+            }
+            if(action=="control"&&control!="skip_objects"&&submitted&&!p["gcode_state"].is_null()){
                 bool same_job=current_job==expected;
                 bool stopped=control=="stop"&&(current_state=="IDLE"||current_state=="FAILED")&&(same_job||current_job.empty());
                 control_state=stopped||(same_job&&((control=="pause"&&current_state=="PAUSE")||(control=="resume"&&current_state=="RUNNING")));
@@ -294,7 +320,8 @@ int main(){
             std::lock_guard<std::mutex> lock(state_mutex);
             bool allowed=(control=="pause"&&current_state=="RUNNING")||
                 (control=="resume"&&current_state=="PAUSE"&&(force||(error_known&&current_error==0)))||
-                (control=="stop"&&(current_state=="PREPARE"||current_state=="RUNNING"||current_state=="PAUSE"));
+                (control=="stop"&&(current_state=="PREPARE"||current_state=="RUNNING"||current_state=="PAUSE"))||
+                (control=="skip_objects"&&(current_state=="RUNNING"||current_state=="PAUSE"));
             if(current_job!=expected||!allowed){
                 emit({{"event","error"},{"message","Job or state changed; control refused"}});_exit(5);
             }
@@ -389,12 +416,16 @@ int main(){
         if(rc!=0)_exit(6);
     }
     auto complete=[&](){
-        if(action=="control")return control_ack.load()&&control_state.load();
+        if(action=="control")return control=="skip_objects"?control_state.load():control_ack.load()&&control_state.load();
         if(action=="bed_temp")return bed_state.load()&&!rejected.load();
         return action=="start"?got_start.load():got_probe.load();
     };
-    for(int i=0;i<450&&!rejected&&!complete();i++)
+    for(int i=0;i<450&&!rejected&&!complete();i++){
+        // Skipped objects show up in full status; re-request it every 3 s (read-only) until they appear.
+        if(action=="control"&&control=="skip_objects"&&i%30==15)
+            send(agent,serial,R"({"pushing":{"sequence_id":"24998","command":"pushall","version":1,"push_target":1}})",1,0);
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
     bool confirmed=complete();
     emit({{"event","verification"},{"confirmed",confirmed&&!rejected},{"rejected",rejected.load()}});
     sym<int(*)(void*)>(lib,"bambu_network_disconnect_printer")(agent);

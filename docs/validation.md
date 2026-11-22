@@ -1,5 +1,22 @@
 # Validation scope
 
+## H2D object skip, November 22, 2026
+
+Tested on macOS (Apple silicon) with Studio `02.09.01.70`, networking plugin `02.09.01.55`,
+and an H2D in cloud mode, using the shared C++ bridge.
+
+- A four-object PETG job on the right nozzle was paused by the printer's AI monitor at layer 57.
+  One object had come loose and was removed by hand.
+- `skip --file ... --object ...` resolved the object name to its `identify_id` from the sliced file,
+  passed the exact-job and `PAUSE` checks, and was confirmed when the printer's `s_obj`
+  telemetry listed that id. The job stayed in `PAUSE`, as expected.
+- `resume` was then confirmed (`RUNNING`); telemetry advanced to layer 59 and still listed the skipped object.
+- 94 offline tests passed on macOS (the Linux-only shim test was skipped). The fake-plugin tests
+  cover confirmation from an immediate or delayed skipped-object list, printer rejection, a job or
+  state change before dispatch, and malformed skip payloads refused before the plugin loads.
+
+Skip was not tested on a P1S or through Linux Docker.
+
 ## Linux/P1S, November 2, 2026
 
 Tested on a Debian x86-64 Docker host with an Ubuntu 24.04 container, Studio
@@ -29,7 +46,7 @@ The test slice uses one PETG filament, AMS A2, a 0.4 mm nozzle, and Textured PEI
   shim test was skipped; the shared bridge also read live P1S status successfully.
 
 The October H2D print observations below used the original Objective-C++ bridge.
-The shared C++ bridge has not been retested on a physical H2D.
+Apart from the November 22 object skip and resume above, the shared C++ bridge's controls have not been retested on a physical H2D.
 The P1S test was deliberately canceled; it does not establish natural completion,
 part quality, or sustained automation reliability.
 

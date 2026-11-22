@@ -10,6 +10,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 import bambu
 import bambu_files as files
@@ -195,6 +196,55 @@ class CLITests(unittest.TestCase):
         for events in [[dispatch,ack],[change,dispatch,ack],[dispatch,ack,change|{'subtask_name':'other'}],[dispatch,ack|{'sequence_id':'43'},change],[dispatch,ack|{'err_code':123},change]]:
             self.assertFalse(bambu.confirmed_control(events,'pause','42','fixture.gcode'))
         self.assertTrue(bambu.confirmed_control([dispatch,change,ack],'pause','42','fixture.gcode'))
+    def sliced_fixture(self, name='fixture.gcode.3mf'):
+        path=Path(self.temp.name)/name
+        info=('<?xml version="1.0" encoding="UTF-8"?><config><plate>'
+              '<metadata key="index" value="1"/>'
+              '<object identify_id="83" name="00_chute.stl" skipped="false" />'
+              '<object identify_id="105" name="02_rim_body.stl" skipped="false" />'
+              '<object identify_id="116" name="03_rim_deck.stl" skipped="false" />'
+              '</plate></config>')
+        with zipfile.ZipFile(path,'w') as z:
+            z.writestr('Metadata/slice_info.config',info)
+        return path
+    def test_skip_targets_resolve_names_and_validate_ids_offline(self):
+        path=self.sliced_fixture()
+        self.assertEqual(bambu.resolve_skip_targets([],['rim_body'],path,'fixture'),[105])
+        self.assertEqual(bambu.resolve_skip_targets([116],['02_rim_body.stl'],path,'fixture'),[105,116])
+        self.assertEqual(bambu.resolve_skip_targets([105],[],None,'fixture'),[105])
+        for ids,names,file,job,message in [
+            ([],['rim'],path,'fixture','matched 0'),
+            ([999],[],path,'fixture','not in --file'),
+            ([83,105,116],[],path,'fixture','every object'),
+            ([105],[],path,'other-job','does not match'),
+            ([],['rim_body'],None,'fixture','needs --file'),
+            ([],[],None,'fixture','at least one'),
+            ([-1],[],None,'fixture','positive'),
+        ]:
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(core.SendError,message):
+                    bambu.resolve_skip_targets(ids,names,file,job)
+    def test_skip_requires_yes_and_valid_targets_before_credentials(self):
+        with mock.patch.object(core,'load_connection') as load:
+            with self.assertRaisesRegex(core.SendError,'--yes'):
+                bambu.main(['skip','--job','fixture','--object-id','105','--host','printer.example'])
+            with self.assertRaisesRegex(core.SendError,'needs --file'):
+                bambu.main(['skip','--job','fixture','--object','rim','--yes','--host','printer.example'])
+            load.assert_not_called()
+    def test_skip_preflight_needs_matching_running_or_paused_job(self):
+        for state,job in [('FINISH','fixture.gcode'),('PREPARE','fixture.gcode'),('PAUSE','other')]:
+            with self.assertRaises(core.SendError): bambu.skip_preflight(self.status(state),job,[105])
+        self.assertEqual(bambu.skip_preflight(self.status('PAUSE')|{'s_obj':[105]},'fixture.gcode',[105,116]),[116])
+        self.assertEqual(bambu.skip_preflight(self.status(),'fixture.gcode',[105]),[105])
+    def test_skip_needs_post_dispatch_skipped_list_for_same_job(self):
+        dispatch={'event':'dispatching'}
+        listed={'command':'push_status','gcode_state':'PAUSE','subtask_name':'fixture.gcode','s_obj':[105]}
+        ack={'command':'skip_objects','sequence_id':'42','result':'SUCCESS'}
+        for events in [[dispatch,ack],[listed,dispatch,ack],[dispatch,listed|{'subtask_name':'other'}],
+                       [dispatch,listed|{'s_obj':[83]}],[dispatch,ack|{'result':'FAIL'},listed]]:
+            self.assertFalse(bambu.confirmed_skip(events,[105],'42','fixture.gcode'))
+        self.assertTrue(bambu.confirmed_skip([dispatch,listed],[105],'42','fixture.gcode'))
+        self.assertTrue(bambu.confirmed_skip([dispatch,ack,listed],[105],'42','fixture.gcode'))
     def test_cancel_does_not_claim_natural_finish_as_confirmed_cancel(self):
         events=[{'event':'dispatching'},{'command':'stop','sequence_id':'42','result':'SUCCESS'},{'command':'push_status','gcode_state':'FINISH','subtask_name':'fixture.gcode'}]
         self.assertFalse(bambu.confirmed_control(events,'cancel','42','fixture.gcode'))

@@ -5,6 +5,12 @@
 static BBL::OnMessageFn message;
 static BBL::OnLocalConnectedFn connected;
 static std::string scenario;
+static bool skipped=false;
+
+static void skip_status(bool listed) {
+    message("TEST_PRINTER", std::string("{\"print\":{\"command\":\"push_status\",\"gcode_state\":\"PAUSE\","
+            "\"subtask_name\":\"fixture.gcode\",\"print_error\":0,\"s_obj\":[")+(listed?"105":"")+"]}}");
+}
 
 static void status(const std::string &state, const std::string &job="fixture.gcode", int error=0, int bed_target=-1) {
     std::string extra=bed_target>=0?(",\"bed_temper\":25,\"bed_target_temper\":"+std::to_string(bed_target)):"";
@@ -75,6 +81,7 @@ int bambu_network_send_message_to_printer(void *, std::string, std::string paylo
             }})");
             return 0;
         }
+        if(scenario=="skip"||scenario=="skip-lazy"){skip_status(skipped);return 0;}
         if(scenario=="start"||scenario=="start-record"||scenario=="no-ams-record"||scenario=="bed_temp")status("FINISH","old.gcode");
         else if(scenario=="resume")status("PAUSE");
         else if(scenario=="resume-error")status("PAUSE","fixture.gcode",123);
@@ -88,6 +95,14 @@ int bambu_network_send_message_to_printer(void *, std::string, std::string paylo
         }
         message("TEST_PRINTER","{\"print\":{\"command\":\"gcode_line\",\"sequence_id\":\"42\",\"result\":\"SUCCESS\",\"err_code\":0}}");
         status("FINISH","old.gcode",0,55);
+        return 0;
+    }
+    if(payload.find("skip_objects")!=std::string::npos) {
+        const char *result=scenario=="rejected"?"FAIL\",\"err_code\":123":"SUCCESS\",\"err_code\":0";
+        message("TEST_PRINTER",std::string("{\"print\":{\"command\":\"skip_objects\",\"sequence_id\":\"42\",\"result\":\"")+result+"}}");
+        if(scenario=="rejected")return 0;
+        skipped=true;
+        if(scenario=="skip")skip_status(true);  // "skip-lazy" only lists the object in the next full status
         return 0;
     }
     std::string command=payload.find("project_file")!=std::string::npos?"project_file":
