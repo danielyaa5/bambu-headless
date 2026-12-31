@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Upload and start an H2D/P1S sliced 3MF headlessly.
+"""Upload and start an H2D/P1S/A1 mini sliced 3MF headlessly.
 
 A single-material plate uses --tray. A plate with several filaments needs --ams-map,
 one AMS slot per filament in filament order (for example B3,B1,B2,A4); every slot is
@@ -42,7 +42,8 @@ CONFIG = Path(os.environ.get('BAMBU_CONFIG_DIR', str(
 CERT_DIR = Path(os.environ.get('BAMBU_CERT_DIR', '/opt/bambu-studio/resources/cert')) if IS_LINUX else STUDIO / 'Contents/Resources/cert'
 STUDIO_EXECUTABLE = os.environ.get('BAMBU_STUDIO_EXECUTABLE', '/opt/bambu-studio/bin/bambu-studio') if IS_LINUX else str(STUDIO / 'Contents/MacOS/BambuStudio')
 IDLE_STATES = {'IDLE', 'FINISH', 'FAILED'}
-MODEL_IDS = {'Bambu Lab H2D': 'O1D', 'Bambu Lab P1S': 'C12'}
+MODEL_IDS = {'Bambu Lab H2D': 'O1D', 'Bambu Lab P1S': 'C12', 'Bambu Lab A1 mini': 'N1'}
+SINGLE_NOZZLE_MODELS = {'Bambu Lab P1S', 'Bambu Lab A1 mini'}
 
 class SendError(Exception):
     pass
@@ -81,7 +82,7 @@ def inspect_file(path: Path, plate: int = 1) -> dict:
                 raise SendError('This sender supports one physical filament (slot 1) per plate, or several with --ams-map.')
             model = settings.get('printer_model')
             if model not in MODEL_IDS:
-                raise SendError('The sliced file must target Bambu Lab H2D or P1S.')
+                raise SendError('The sliced file must target Bambu Lab H2D, P1S or A1 mini.')
             # The Studio CLI writes an empty plate printer_model_id; only a recorded, different model is a disagreement.
             if (metadata.get('printer_model_id') or MODEL_IDS[model]) != MODEL_IDS[model]:
                 raise SendError('Plate and project printer models disagree.')
@@ -97,7 +98,7 @@ def inspect_file(path: Path, plate: int = 1) -> dict:
                 else:
                     hw_nozzle_id = 0 if fmap == '2' else 1
             elif not maps or set(maps) != {'1'}:
-                raise SendError('P1S slices must map all filament presets to the single extruder.')
+                raise SendError('Single-nozzle slices must map all filament presets to the single extruder.')
             else:
                 fmap = '1'
                 hw_nozzle_id = 0
@@ -123,7 +124,7 @@ def inspect_file(path: Path, plate: int = 1) -> dict:
                 raise SendError('This sender supports a 0.4 mm nozzle only.')
             material = filaments[0].get('type') if not multi else 'MULTI'
             bed_type = settings.get('curr_bed_type')
-            bed_types = {'High Temp Plate': 'hot_plate', 'Textured PEI Plate': 'textured_plate', 'Cool Plate': 'cool_plate', 'Engineering Plate': 'eng_plate', 'SuperTack Plate': 'supertack_plate'}
+            bed_types = {'High Temp Plate': 'hot_plate', 'Textured PEI Plate': 'textured_plate', 'Cool Plate': 'cool_plate', 'Engineering Plate': 'eng_plate', 'SuperTack Plate': 'supertack_plate', 'Supertack Plate': 'supertack_plate'}
             if bed_type not in bed_types:
                 raise SendError('Unsupported plate type; do not guess the printer plate code.')
             info = dict(filename=path.name, bytes=len(content), md5=hashlib.md5(content).hexdigest(),
@@ -334,7 +335,7 @@ def preflight(status: dict, info: dict, tray: int, force_external: bool = False)
                 f'Selected external spool {ext_name} may be stale: live AMS slot(s) {labels} on the same nozzle already hold {info["material"]}. '
                 f'Use --tray {first_label} or pass --force-external if the external spool is physically fed.'
             )
-    if info.get('printer_model') == 'Bambu Lab P1S':
+    if info.get('printer_model') in SINGLE_NOZZLE_MODELS:
         diameter = status.get('nozzle_diameter')
     else:
         nozzles = [n for n in status.get('nozzles', []) if n.get('id') == hw_nozzle_id]
@@ -512,7 +513,7 @@ def preflight_multi(
     if problems:
         raise SendError('AMS map refused: ' + '; '.join(problems) + '.')
     for hw in sorted({f['hw_nozzle_id'] for f in filaments}):
-        if info.get('printer_model') == 'Bambu Lab P1S':
+        if info.get('printer_model') in SINGLE_NOZZLE_MODELS:
             diameter = status.get('nozzle_diameter')
         else:
             nozzles = [n for n in status.get('nozzles', []) if n.get('id') == hw]
@@ -555,7 +556,7 @@ def record_print_params(path: Path, config_3mf: Path, info: dict, status: dict, 
     target_color = rgba_hex(tray_info.get('tray_color'), fallback=source_color)
     filament_id = tray_info.get('tray_info_idx') or info.get('tray_info_idx') or 'GFL99'
     nozzle_by_id = {int(n['id']): n for n in status.get('nozzles', []) if isinstance(n, dict) and 'id' in n}
-    nozzle_ids = (0,) if info.get('printer_model') == 'Bambu Lab P1S' else (1, 0)
+    nozzle_ids = (0,) if info.get('printer_model') in SINGLE_NOZZLE_MODELS else (1, 0)
     nozzles_info = []
     for nid in nozzle_ids:
         live = nozzle_by_id.get(nid, {})
@@ -613,7 +614,7 @@ def record_print_params_multi(path: Path, config_3mf: Path, info: dict, status: 
                              'filamentType': f['type'], 'targetFilamentType': '', 'weight': float(f.get('grams', 0.0)),
                              'nozzleId': f['hw_nozzle_id']})
     nozzle_by_id = {int(n['id']): n for n in status.get('nozzles', []) if isinstance(n, dict) and 'id' in n}
-    nozzle_ids = (0,) if info.get('printer_model') == 'Bambu Lab P1S' else (1, 0)
+    nozzle_ids = (0,) if info.get('printer_model') in SINGLE_NOZZLE_MODELS else (1, 0)
     nozzles_info = [{'id': nid, 'type': nozzle_by_id.get(nid, {}).get('type') or '', 'flowSize': 'standard_flow',
                      'diameter': float(nozzle_by_id.get(nid, {}).get('diameter', 0.4))} for nid in nozzle_ids]
     project_stem = info['filename'][:-10] if info['filename'].endswith('.gcode.3mf') else info['filename'][:-4]
@@ -659,7 +660,7 @@ def print_payload(info: dict, tray, sequence: str, timelapse: bool = True) -> di
                           ams_mapping=ams_mapping, ams_mapping2=ams_mapping2,
                           nozzle_mapping=nozzle_mapping, nozzle_offset_cali=0, extrude_cali_flag=0,
                           extrude_cali_manual_mode=-1)}
-    if info.get('printer_model') == 'Bambu Lab P1S':
+    if info.get('printer_model') in SINGLE_NOZZLE_MODELS:
         p = payload['print']
         for key in ('auto_bed_leveling', 'ams_mapping2', 'nozzle_mapping', 'nozzle_offset_cali',
                     'extrude_cali_flag', 'extrude_cali_manual_mode'):
@@ -667,12 +668,34 @@ def print_payload(info: dict, tray, sequence: str, timelapse: bool = True) -> di
         p.update(url='ftp:///' + info['filename'], md5=info['md5'], layer_inspect=False)
     return payload
 
+def printer_tls_context() -> ssl.SSLContext:
+    """Verify the chain against Studio's bundled printer CAs; wrap_verified checks the name."""
+    context = ssl.create_default_context(cafile=str(CERT_DIR / 'printer.cer'))
+    # Bambu's root lacks the key usage extension that Python 3.13+ requires by default.
+    context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    # Printer certificates carry the serial in the subject CN only, without a SAN. OpenSSL 4
+    # no longer matches that itself, so the name check moves to wrap_verified.
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_REQUIRED
+    return context
+
+def wrap_verified(context: ssl.SSLContext, sock: socket.socket, serial: str,
+                  session: ssl.SSLSession | None = None) -> ssl.SSLSocket:
+    """Wrap a socket and require a CA-signed certificate whose only CN is this printer's serial."""
+    wrapped = context.wrap_socket(sock, server_hostname=serial, session=session)
+    names = [value for rdn in (wrapped.getpeercert() or {}).get('subject', ())
+             for key, value in rdn if key == 'commonName']
+    if names != [serial]:
+        wrapped.close()
+        raise ssl.SSLCertVerificationError('Printer certificate does not match the selected serial.')
+    return wrapped
+
 class ImplicitFTPS(ftplib.FTP_TLS):
     def __init__(self, host: str, serial: str):
-        context = ssl.create_default_context(cafile=str(CERT_DIR / 'printer.cer'))
+        context = printer_tls_context()
         super().__init__(context=context, timeout=20)
         self.host = serial  # Verify the printer certificate's serial-number CN.
-        self.sock = context.wrap_socket(socket.create_connection((host, 990), timeout=20), server_hostname=serial)
+        self.sock = wrap_verified(context, socket.create_connection((host, 990), timeout=20), serial)
         self.af = self.sock.family
         self.file = self.sock.makefile('r', encoding=self.encoding)
         self.welcome = self.getresp()
@@ -685,13 +708,13 @@ class ImplicitFTPS(ftplib.FTP_TLS):
         # otherwise). Python FTP_TLS does not pass the control session.
         conn, size = ftplib.FTP.ntransfercmd(self, cmd, rest)
         if self._prot_p:
-            conn = self.context.wrap_socket(conn, server_hostname=self.host, session=self.sock.session)
+            conn = wrap_verified(self.context, conn, self.host, session=self.sock.session)
         return conn, size
     def storbinary(self, cmd, fp, blocksize=8192, callback=None, rest=None):
-        # P1S (Studio's 01P serial family) can withhold TLS close_notify after
+        # P1S (Studio's 01P serial family) and A1 mini (030) can withhold TLS close_notify after
         # STOR. Close the encrypted data socket, then require the FTP completion
         # reply. Callers still verify the complete file by reading it back.
-        if not self.host.startswith('01P'):
+        if not self.host.startswith(('01P', '030')):
             return super().storbinary(cmd, fp, blocksize, callback, rest)
         self.voidcmd('TYPE I')
         with self.transfercmd(cmd, rest) as conn:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Headless H2D/P1S status, files, printing and guarded job controls."""
+"""Headless H2D/P1S/A1 mini status, files, printing and guarded job controls."""
 from __future__ import annotations
 
 import argparse

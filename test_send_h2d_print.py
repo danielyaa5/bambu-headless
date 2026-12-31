@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Focused safety checks; no network calls or physical printer commands."""
+import ssl
 import contextlib
 import io
 import hashlib
@@ -24,10 +25,10 @@ class SenderSafetyTests(unittest.TestCase):
         patcher = mock.patch.dict(sender.os.environ, {'XDG_CACHE_HOME': str(Path(self.temp.name) / '.cache')})
         patcher.start()
         self.addCleanup(patcher.stop)
-    def fixture(self, mapping='1', checksum=None, material='PLA', model='Bambu Lab H2D', diameter='0.4', plate_model=None):
+    def fixture(self, mapping='1', checksum=None, material='PLA', model='Bambu Lab H2D', diameter='0.4', plate_model=None, bed_type='High Temp Plate'):
         gcode = b'; validation fixture only\n'
         with zipfile.ZipFile(self.path, 'w') as z:
-            z.writestr('Metadata/project_settings.config', json.dumps({'printer_model':model,'curr_bed_type':'High Temp Plate','layer_height':'0.2'}))
+            z.writestr('Metadata/project_settings.config', json.dumps({'printer_model':model,'curr_bed_type':bed_type,'layer_height':'0.2'}))
             z.writestr('Metadata/plate_1.gcode', gcode)
             z.writestr('Metadata/plate_1.gcode.md5', checksum or hashlib.md5(gcode).hexdigest())
             model_meta=f'<metadata key="printer_model_id" value="{plate_model}"/>' if plate_model is not None else ''
@@ -131,6 +132,42 @@ class SenderSafetyTests(unittest.TestCase):
                 sender.preflight(status|changes,info,1)
         with self.assertRaises(sender.SendError):
             sender.preflight(status|{'trays':[]},info,1)
+    def test_a1_mini_slice_preflight_and_single_nozzle_payload(self):
+        # The Studio CLI writes "Supertack Plate" and leaves the plate model empty.
+        info=self.fixture(model='Bambu Lab A1 mini',plate_model='',bed_type='Supertack Plate')
+        self.assertEqual((info['model_id'],info['bed_type']),('N1','supertack_plate'))
+        status=self.status()|{'model_id':'N1','nozzle_diameter':'0.4'}
+        status.pop('nozzles')
+        sender.preflight(status,info,1)
+        payload=sender.print_payload(info,1,'42')['print']
+        self.assertEqual(payload['ams_mapping'],[1])
+        self.assertEqual(payload['url'],'ftp:///fixture.gcode.3mf')
+        self.assertEqual(payload['md5'],info['md5'])
+        self.assertFalse(payload['layer_inspect'])
+        for field in ('nozzle_mapping','nozzle_offset_cali','extrude_cali_flag','ams_mapping2'):
+            self.assertNotIn(field,payload)
+        record=sender.record_print_params(self.path,Path(self.temp.name)/'config.3mf',info,status,1)
+        self.assertEqual([n['id'] for n in json.loads(record['nozzles_info'])],[0])
+        for changes in ({'model_id':'C12'},{'model_id':'O1D'},{'nozzle_diameter':'0.6'},{'gcode_state':'RUNNING'}):
+            with self.subTest(changes=changes),self.assertRaises(sender.SendError):
+                sender.preflight(status|changes,info,1)
+        with self.assertRaises(sender.SendError):
+            self.fixture(model='Bambu Lab A1 mini',plate_model='C12')
+    def test_tls_requires_the_printer_serial_as_the_only_certificate_cn(self):
+        with mock.patch.object(sender.ssl,'create_default_context',return_value=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)):
+            self.assertEqual(sender.printer_tls_context().verify_mode,ssl.CERT_REQUIRED)
+        def context(*names):
+            wrapped=mock.Mock()
+            wrapped.getpeercert.return_value={'subject':tuple((('commonName',n),) for n in names)}
+            return mock.Mock(wrap_socket=mock.Mock(return_value=wrapped)),wrapped
+        good,wrapped=context('TEST_PRINTER')
+        self.assertIs(sender.wrap_verified(good,mock.Mock(),'TEST_PRINTER'),wrapped)
+        for names in ((),('OTHER_PRINTER',),('TEST_PRINTER','OTHER_PRINTER')):
+            with self.subTest(names=names):
+                bad,wrapped=context(*names)
+                with self.assertRaises(ssl.SSLCertVerificationError):
+                    sender.wrap_verified(bad,mock.Mock(),'TEST_PRINTER')
+                wrapped.close.assert_called_once_with()
     def test_p1s_rejects_wrong_model_mapping_nozzle_and_checksum(self):
         for changes in ({'model':'Bambu Lab A1'},{'mapping':'2'},{'mapping':'1 2'},{'mapping':''},
                         {'plate_model':'O1D'},{'diameter':'0.6'},{'checksum':'0'*32}):
@@ -574,7 +611,7 @@ class SenderSafetyTests(unittest.TestCase):
             def unwrap(self):
                 self.unwrapped=True
                 if omit_notify: raise TimeoutError('peer did not send close_notify')
-        for serial,omit_notify in [('01P_TEST',True),('H2D_TEST',False)]:
+        for serial,omit_notify in [('01P_TEST',True),('030_TEST',True),('H2D_TEST',False)]:
             with self.subTest(serial=serial):
                 data=DataSocket()
                 ftp=sender.ImplicitFTPS.__new__(sender.ImplicitFTPS)

@@ -57,7 +57,7 @@ int main(){
     std::string action=str(cfg,"action"), serial=str(cfg,"serial"), ip=str(cfg,"ip");
     if(action!="status"&&action!="history"&&action!="sign_probe"&&action!="start"&&action!="control"&&action!="bed_temp")_exit(3);
     const std::string expected_model=str(cfg,"expected_model");
-    if((action=="start"||!expected_model.empty())&&expected_model!="C12"&&expected_model!="O1D")_exit(3);
+    if((action=="start"||!expected_model.empty())&&expected_model!="C12"&&expected_model!="O1D"&&expected_model!="N1")_exit(3);
     const std::string control=str(cfg,"control");
     if(action=="control"&&control!="pause"&&control!="resume"&&control!="stop"&&control!="skip_objects")_exit(3);
     // skip_objects: accept only {"print":{"command","sequence_id","obj_list":[1..64 positive ids]}}, checked before the plugin loads.
@@ -81,7 +81,7 @@ int main(){
     if(!lib){emit({{"event","error"},{"message","Plugin could not be loaded"}});_exit(3);}
     auto version=sym<std::string(*)()>(lib,"bambu_network_get_version")();
     emit({{"event","plugin"},{"version",version}});
-    if(version.substr(0,8)!="02.08.02"&&version.substr(0,8)!="02.09.01"){
+    if(version.substr(0,8)!="02.08.02"&&version.substr(0,8)!="02.09.01"&&version.substr(0,8)!="02.09.02"){
         emit({{"event","error"},{"message","Plugin ABI changed; update the pinned adapter before printing"}});_exit(3);
     }
     void *agent=sym<void*(*)(std::string)>(lib,"bambu_network_create_agent")(str(cfg,"scratch"));
@@ -369,7 +369,7 @@ int main(){
         params.task_flow_cali=false;
         params.auto_flow_cali=0;
         params.task_vibration_cali=true;
-        params.task_layer_inspect=expected_model!="C12";
+        params.task_layer_inspect=expected_model!="C12"&&expected_model!="N1";
         params.task_record_timelapse=rp["timelapse"].is_boolean()?rp["timelapse"].get<bool>():true;
         params.task_timelapse_use_internal=false;
         params.task_use_ams=rp.contains("use_ams")&&rp["use_ams"].is_boolean()?rp["use_ams"].get<bool>():true;
