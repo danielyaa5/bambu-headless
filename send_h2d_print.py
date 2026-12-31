@@ -123,16 +123,16 @@ def inspect_file(path: Path, plate: int = 1) -> dict:
             if float(nozzle) != 0.4:
                 raise SendError('This sender supports a 0.4 mm nozzle only.')
             material = filaments[0].get('type') if not multi else 'MULTI'
-            bed_type = settings.get('curr_bed_type')
-            bed_types = {'High Temp Plate': 'hot_plate', 'Textured PEI Plate': 'textured_plate', 'Cool Plate': 'cool_plate', 'Engineering Plate': 'eng_plate', 'SuperTack Plate': 'supertack_plate', 'Supertack Plate': 'supertack_plate'}
-            if bed_type not in bed_types:
+            bed_types = {'high temp plate': 'hot_plate', 'textured pei plate': 'textured_plate', 'cool plate': 'cool_plate', 'engineering plate': 'eng_plate', 'supertack plate': 'supertack_plate'}
+            bed_type = bed_types.get(str(settings.get('curr_bed_type')).lower())
+            if bed_type is None:
                 raise SendError('Unsupported plate type; do not guess the printer plate code.')
             info = dict(filename=path.name, bytes=len(content), md5=hashlib.md5(content).hexdigest(),
                         gcode_md5=expected, plate=plate, param=gcode_path, material=material,
                         tray_info_idx=None if multi else filaments[0].get('tray_info_idx'),
                         color=None if multi else filaments[0].get('color'), printer_model=model, model_id=MODEL_IDS[model],
                         filament_maps=fmap, hw_nozzle_id=hw_nozzle_id, nozzle_mm=0.4,
-                        bed_type=bed_types[bed_type], layer_height=settings.get('layer_height'),
+                        bed_type=bed_type, layer_height=settings.get('layer_height'),
                         estimated_seconds=int(metadata.get('prediction', 0)), grams=float(metadata.get('weight', 0)))
             if multi:
                 # Mapping arrays cover every project filament (Studio: one entry per filament preset).

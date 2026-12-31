@@ -153,6 +153,15 @@ class SenderSafetyTests(unittest.TestCase):
                 sender.preflight(status|changes,info,1)
         with self.assertRaises(sender.SendError):
             self.fixture(model='Bambu Lab A1 mini',plate_model='C12')
+    def test_plate_type_ignores_case_and_rejects_unknown_values(self):
+        for name,code in (('High Temp Plate','hot_plate'),('Textured PEI Plate','textured_plate'),('Cool Plate','cool_plate'),
+                          ('Engineering Plate','eng_plate'),('Supertack Plate','supertack_plate'),('SuperTack Plate','supertack_plate')):
+            for spelling in (name,name.lower(),name.upper()):
+                with self.subTest(spelling=spelling):
+                    self.assertEqual(self.fixture(bed_type=spelling)['bed_type'],code)
+        for bad in ('Other Plate','',None,1,['Cool Plate']):
+            with self.subTest(bad=bad),self.assertRaisesRegex(sender.SendError,'Unsupported plate type'):
+                self.fixture(bed_type=bad)
     def test_tls_requires_the_printer_serial_as_the_only_certificate_cn(self):
         with mock.patch.object(sender.ssl,'create_default_context',return_value=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)):
             self.assertEqual(sender.printer_tls_context().verify_mode,ssl.CERT_REQUIRED)
