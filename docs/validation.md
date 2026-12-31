@@ -1,5 +1,26 @@
 # Validation scope
 
+## macOS/A1 mini, December 31, 2026
+
+Tested on macOS (Apple silicon) with Python 3.15.3 linked to OpenSSL 4.1.1, Studio `02.09.02.65`,
+networking plugin `02.09.02.50`, and an A1 mini with AMS lite in cloud mode. The slice came from
+the Studio CLI: one PLA filament, AMS A1, 0.4 mm nozzle, Supertack Plate.
+
+- `status` and `check` read the live model (`N1`), nozzle diameter and AMS slots. The A1 mini
+  reports `nozzle_diameter` at the top level, like the P1S.
+- Before the fix, the first upload stored every byte and then timed out after 20 seconds. With
+  the P1S completion path also used for the `030` serial family, `upload` and `files delete`
+  completed with full read-back verification.
+- One `print --no-cloud-record` submission was confirmed in `RUNNING`. The printer then paused
+  before the first layer because it did not detect the build plate (`0300_8019`). The job
+  continued after the plate was checked by hand, and Home Assistant reported layer 1 in state
+  `running`.
+- 96 offline tests passed on macOS (the Linux-only shim test was skipped).
+
+Not tested on the A1 mini: the default cloud-record start, `--ams-map`, external spools, the
+control commands, and completion of the print. The cloud-record start was not tested with the
+`02.09.02` plugin on any printer.
+
 ## H2D object skip, November 22, 2026
 
 Tested on macOS (Apple silicon) with Studio `02.09.01.70`, networking plugin `02.09.01.55`,

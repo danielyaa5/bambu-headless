@@ -34,7 +34,7 @@ int bambu_network_set_on_message_fn(void *, BBL::OnMessageFn) { return 0; }
 int bambu_network_start(void *) { return 0; }
 int bambu_network_bind_detect(void *, std::string, std::string, BBL::detectResult &result) {
     result.dev_id=scenario=="wrong-serial"?"OTHER_PRINTER":"TEST_PRINTER";
-    result.model_id=(scenario=="p1s"||scenario=="status-vt-tray")?"C12":"O1D";
+    result.model_id=(scenario=="p1s"||scenario=="status-vt-tray")?"C12":scenario=="a1mini"?"N1":"O1D";
     return scenario=="detection-failed"?-1:0;
 }
 int bambu_network_connect_printer(void *, std::string, std::string, std::string, std::string, bool) {

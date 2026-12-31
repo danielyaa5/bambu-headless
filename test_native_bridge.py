@@ -118,6 +118,9 @@ class NativeBridgeTests(unittest.TestCase):
         rc,events=self.run_bridge('p1s',action='status',model='C12')
         self.assertEqual(rc,0)
         self.assertIn({'event':'printer_identity','model_id':'C12'},events)
+        rc,events=self.run_bridge('a1mini',action='status',model='N1')
+        self.assertEqual(rc,0)
+        self.assertIn({'event':'printer_identity','model_id':'N1'},events)
     def test_bed_temp_confirms_target_and_rejects_arbitrary_gcode(self):
         cfg={'action':'bed_temp','target_c':55,'job_name':'','sequence_id':'42',
              'scratch':'bed_temp','plugin':str(self.plugin),'serial':'TEST_PRINTER',
